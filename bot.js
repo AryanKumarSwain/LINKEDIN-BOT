@@ -172,28 +172,49 @@ bot.action(/pick_img_(\d+)/, async (ctx) => {
   const session = getSession(ctx.chat.id);
 
   if (!session.imageOptions || !session.imageOptions[imgIndex]) {
-    return ctx.answerCbQuery('Image option not found.');
+    return ctx.answerCbQuery('Option not found.');
   }
 
-  await ctx.answerCbQuery(`Selected Photo ${imgIndex + 1}!`);
   session.selectedImageIndex = imgIndex;
   const chosen = session.imageOptions[imgIndex];
-
-  // Download buffer
   session.imageBuffer = await downloadImageBuffer(chosen.url);
 
-  // Send visual confirmation
-  try {
-    await ctx.replyWithPhoto(chosen.url, {
-      caption: `✅ *Selected Photo ${imgIndex + 1} of ${session.imageOptions.length}*\n_Source: ${chosen.source}_\n\n👇 Click *[🚀 Publish to LinkedIn]* when ready!`,
-      parse_mode: 'Markdown'
-    });
-  } catch (err) {
-    await ctx.reply(`✅ *Selected Photo ${imgIndex + 1}* (${chosen.source})\nReady to publish!`, { parse_mode: 'Markdown' });
-  }
+  await ctx.answerCbQuery(`Option ${imgIndex + 1} Selected!`);
 
-  // Re-show Publish Action Buttons
-  await showPublishKeyboard(ctx);
+  const buttonsRow = session.imageOptions.map((opt, idx) => {
+    const isSelected = idx === session.selectedImageIndex;
+    return Markup.button.callback(
+      isSelected ? `Option ${idx + 1} ✅` : `Option ${idx + 1}`,
+      `pick_img_${idx}`
+    );
+  });
+
+  const keyboard = [
+    buttonsRow,
+    [
+      Markup.button.callback(`🚀 Publish to LinkedIn (Option ${imgIndex + 1})`, 'action_publish'),
+      Markup.button.callback('🚫 No Image', 'pick_img_none')
+    ],
+    [
+      Markup.button.callback('🔄 Regenerate Post', 'action_regenerate'),
+      Markup.button.callback('✏️ Change Topic', 'action_new_topic')
+    ]
+  ];
+
+  try {
+    await ctx.editMessageText(
+      `✅ *Photo Option ${imgIndex + 1} Selected:* _${chosen.label}_\n\n👇 Click *[🚀 Publish to LinkedIn]* to post!`,
+      {
+        parse_mode: 'Markdown',
+        reply_markup: Markup.inlineKeyboard(keyboard).reply_markup
+      }
+    );
+  } catch (err) {
+    await ctx.replyWithMarkdown(
+      `✅ *Photo Option ${imgIndex + 1} Selected:* _${chosen.label}_\n\n👇 Click *[🚀 Publish to LinkedIn]* to post!`,
+      Markup.inlineKeyboard(keyboard)
+    );
+  }
 });
 
 bot.action('pick_img_none', async (ctx) => {
@@ -202,8 +223,36 @@ bot.action('pick_img_none', async (ctx) => {
   session.imageBuffer = null;
   session.selectedImageIndex = -1;
   await ctx.answerCbQuery('Image removed (Text-Only mode).');
-  await ctx.reply('📝 *Text-Only Mode Enabled:* No image will be attached to your post.');
-  await showPublishKeyboard(ctx);
+
+  const buttonsRow = session.imageOptions.map((opt, idx) => {
+    return Markup.button.callback(`Option ${idx + 1}`, `pick_img_${idx}`);
+  });
+
+  const keyboard = [
+    buttonsRow,
+    [
+      Markup.button.callback('🚀 Publish to LinkedIn (Text Only)', 'action_publish')
+    ],
+    [
+      Markup.button.callback('🔄 Regenerate Post', 'action_regenerate'),
+      Markup.button.callback('✏️ Change Topic', 'action_new_topic')
+    ]
+  ];
+
+  try {
+    await ctx.editMessageText(
+      '📝 *Text-Only Mode Enabled:* No image will be attached.\n\n👇 Click *[🚀 Publish to LinkedIn]* to post!',
+      {
+        parse_mode: 'Markdown',
+        reply_markup: Markup.inlineKeyboard(keyboard).reply_markup
+      }
+    );
+  } catch (err) {
+    await ctx.replyWithMarkdown(
+      '📝 *Text-Only Mode Enabled:* No image will be attached.\n\n👇 Click *[🚀 Publish to LinkedIn]* to post!',
+      Markup.inlineKeyboard(keyboard)
+    );
+  }
 });
 
 // Callback Query: Publish to LinkedIn
@@ -402,21 +451,31 @@ async function showImageOptions(ctx) {
     return showPublishKeyboard(ctx);
   }
 
-  // Send photo previews
-  let optionsText = `📸 *Select Which Image To Attach (Choose 1 of ${options.length}):*\n\n`;
-  const buttons = [];
+  // 1. Send all photo options directly as an in-chat visual album (No external links!)
+  try {
+    const mediaGroup = options.map((opt, idx) => ({
+      type: 'photo',
+      media: opt.url,
+      caption: `📸 Option ${idx + 1}: ${opt.label}`
+    }));
+    await ctx.replyWithMediaGroup(mediaGroup);
+  } catch (albumErr) {
+    console.warn('MediaGroup album warning, showing single preview:', albumErr.message);
+  }
 
-  options.forEach((opt, idx) => {
-    const num = idx + 1;
-    const isSelected = idx === session.selectedImageIndex ? '✅ (Selected)' : '';
-    optionsText += `*Option ${num}:* [View Photo](${opt.url}) — _${opt.source}_ ${isSelected}\n`;
-    buttons.push(Markup.button.callback(`Option ${num} ${isSelected ? '✅' : ''}`, `pick_img_${idx}`));
+  // 2. Control buttons for selecting which image to publish
+  const buttonsRow = options.map((opt, idx) => {
+    const isSelected = idx === session.selectedImageIndex;
+    return Markup.button.callback(
+      isSelected ? `Option ${idx + 1} ✅` : `Option ${idx + 1}`,
+      `pick_img_${idx}`
+    );
   });
 
   const keyboard = [
-    buttons,
+    buttonsRow,
     [
-      Markup.button.callback('🚀 Publish to LinkedIn', 'action_publish'),
+      Markup.button.callback('🚀 Publish to LinkedIn (Option 1)', 'action_publish'),
       Markup.button.callback('🚫 No Image', 'pick_img_none')
     ],
     [
@@ -425,17 +484,10 @@ async function showImageOptions(ctx) {
     ]
   ];
 
-  // Send photo of current selected option
-  const currentPhoto = options[session.selectedImageIndex >= 0 ? session.selectedImageIndex : 0];
-  try {
-    await ctx.replyWithPhoto(currentPhoto.url, {
-      caption: optionsText,
-      parse_mode: 'Markdown',
-      reply_markup: Markup.inlineKeyboard(keyboard).reply_markup
-    });
-  } catch (photoErr) {
-    await ctx.replyWithMarkdown(optionsText, Markup.inlineKeyboard(keyboard));
-  }
+  await ctx.replyWithMarkdown(
+    `👆 *Above are your ${options.length} photo options!* (Option 1 selected by default)\n\n_Tap a button below to switch to another photo, or click Publish:_`,
+    Markup.inlineKeyboard(keyboard)
+  );
 }
 
 /**
