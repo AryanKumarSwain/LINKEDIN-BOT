@@ -1,9 +1,10 @@
 require('dotenv').config();
 const fs = require('fs');
 const path = require('path');
+const axios = require('axios');
 const { Telegraf, Markup } = require('telegraf');
 const { getTopTrendingTechTopics } = require('./trends');
-const { generateLinkedInPostText } = require('./ai');
+const { generateLinkedInPostText, generateAchievementPostText } = require('./ai');
 const { getMultipleImageOptions, downloadImageBuffer } = require('./browse_image');
 const { publishLinkedInPost } = require('./linkedin');
 
@@ -41,12 +42,16 @@ function persistVerifiedUser(chatId) {
 }
 
 // In-memory state store per chat
-// Stores: { topic, context, draft, directImageUrl, imageOptions, selectedImageIndex, imageBuffer, trendingList }
+// Stores: { mode, step, achievementCategory, achievementDetails, topic, context, draft, directImageUrl, imageOptions, selectedImageIndex, imageBuffer, customPhotoAttached, trendingList }
 const userSessions = new Map();
 
 function getSession(chatId) {
   if (!userSessions.has(chatId)) {
     userSessions.set(chatId, {
+      mode: null,
+      step: 'idle',
+      achievementCategory: '',
+      achievementDetails: '',
       topic: '',
       context: '',
       draft: '',
@@ -54,6 +59,7 @@ function getSession(chatId) {
       imageOptions: [],
       selectedImageIndex: 0,
       imageBuffer: null,
+      customPhotoAttached: false,
       trendingList: [],
       awaitingTopic: false,
       awaitingPasscode: false
@@ -68,22 +74,39 @@ function isVerified(chatId) {
 
 async function showStartMenu(ctx) {
   const session = getSession(ctx.chat.id);
-  session.awaitingTopic = true;
+  session.step = 'idle';
+  session.mode = null;
+  session.awaitingTopic = false;
   session.awaitingPasscode = false;
 
   const welcomeText = 
-`👋 *Welcome to your LinkedIn AI Thought Leader Bot!*
+`👋 *Welcome to your LinkedIn AI Assistant!*
 
-I research topics, draft humanic posts with personal insights, let you pick from 4 real photos, and publish directly to LinkedIn.
+Select the type of post you want to create:
 
-📝 *Choose how you want to start:*
-• Type & send any *custom topic* you want to write about.
-• OR tap *⚡ Skip Topic* to browse *5 Top Trending AI & Tech Stories*!`;
+1️⃣ *💡 Informative / Industry Insight Post*
+• Deep tech analysis, AI trends & software engineering reflections
+• Custom topics OR 5 trending stories with 4 curated web photos
+
+2️⃣ *🏆 Personal Achievement Post*
+• Celebrate your Certifications, Course completions, Degrees, New Jobs, or Projects!
+• Upload your certificate or photo & get an authentic, inspiring milestone story`;
 
   const keyboard = Markup.inlineKeyboard([
-    [Markup.button.callback('⚡ Skip Topic (Show 5 Trending Topics)', 'action_trending_list')],
+    [Markup.button.callback('💡 1. Informative Post', 'action_mode_informative')],
+    [Markup.button.callback('🏆 2. Personal Achievement Post', 'action_mode_achievement')],
+    [Markup.button.callback('⚡ Quick 5 Trending Topics', 'action_trending_list')],
     [Markup.button.callback('⚙️ Setup LinkedIn / Help', 'action_help')]
   ]);
+
+  if (ctx.callbackQuery) {
+    try {
+      return await ctx.editMessageText(welcomeText, {
+        parse_mode: 'Markdown',
+        reply_markup: keyboard.reply_markup
+      });
+    } catch (e) {}
+  }
 
   await ctx.replyWithMarkdown(welcomeText, keyboard);
 }
@@ -103,6 +126,24 @@ bot.command('start', async (ctx) => {
   await showStartMenu(ctx);
 });
 
+// Shortcut command for Informative Post
+bot.command(['informative', 'topic', 'insights'], async (ctx) => {
+  if (!isVerified(ctx.chat.id)) {
+    getSession(ctx.chat.id).awaitingPasscode = true;
+    return ctx.reply('🔒 Access restricted. Please enter the verification passcode first:');
+  }
+  await triggerInformativeMode(ctx);
+});
+
+// Shortcut command for Achievement Post
+bot.command(['achievement', 'achieve', 'certificate', 'milestone'], async (ctx) => {
+  if (!isVerified(ctx.chat.id)) {
+    getSession(ctx.chat.id).awaitingPasscode = true;
+    return ctx.reply('🔒 Access restricted. Please enter the verification passcode first:');
+  }
+  await triggerAchievementMode(ctx);
+});
+
 // Skip or Trend Command (Shows 5 Topics)
 bot.command(['skip', 'trend', 'trends'], async (ctx) => {
   if (!isVerified(ctx.chat.id)) {
@@ -119,6 +160,159 @@ bot.command(['help', 'setup'], async (ctx) => {
     return ctx.reply('🔒 Access restricted. Please enter the verification passcode first:');
   }
   await sendHelpMessage(ctx);
+});
+
+// Navigation / Menu Actions
+bot.action('action_start_menu', async (ctx) => {
+  if (!isVerified(ctx.chat.id)) return;
+  await ctx.answerCbQuery();
+  await showStartMenu(ctx);
+});
+
+// Mode Selection: Informative
+async function triggerInformativeMode(ctx) {
+  const session = getSession(ctx.chat.id);
+  session.mode = 'informative';
+  session.step = 'awaiting_topic';
+  session.awaitingTopic = true;
+
+  const text = 
+`💡 *Informative & Thought-Leadership Post*
+
+Choose how you want to provide your topic:
+• Type & send any *custom topic* you want to write about as a message.
+• OR tap *⚡ Show 5 Trending Topics* to pick from the latest tech news!`;
+
+  const keyboard = Markup.inlineKeyboard([
+    [Markup.button.callback('⚡ Show 5 Trending Topics', 'action_trending_list')],
+    [Markup.button.callback('🔙 Back to Main Menu', 'action_start_menu')]
+  ]);
+
+  if (ctx.callbackQuery) {
+    try {
+      return await ctx.editMessageText(text, {
+        parse_mode: 'Markdown',
+        reply_markup: keyboard.reply_markup
+      });
+    } catch (e) {}
+  }
+  await ctx.replyWithMarkdown(text, keyboard);
+}
+
+bot.action('action_mode_informative', async (ctx) => {
+  if (!isVerified(ctx.chat.id)) {
+    await ctx.answerCbQuery('Verification required!');
+    return ctx.reply('🔒 Access restricted. Please enter the verification passcode first:');
+  }
+  await ctx.answerCbQuery('Informative Post selected');
+  await triggerInformativeMode(ctx);
+});
+
+// Mode Selection: Achievement
+async function triggerAchievementMode(ctx) {
+  const session = getSession(ctx.chat.id);
+  session.mode = 'achievement';
+  session.step = 'awaiting_achievement_category';
+  session.imageBuffer = null;
+  session.customPhotoAttached = false;
+  session.achievementDetails = '';
+  session.achievementCategory = '';
+
+  const text = 
+`🏆 *Personal Achievement Post*
+
+Select the category that best matches your milestone:`;
+
+  const keyboard = Markup.inlineKeyboard([
+    [
+      Markup.button.callback('📜 Certification / Course', 'achieve_cat_cert'),
+      Markup.button.callback('🎓 Degree / Graduation', 'achieve_cat_degree')
+    ],
+    [
+      Markup.button.callback('💼 New Job / Promotion', 'achieve_cat_job'),
+      Markup.button.callback('🚀 Project / Hackathon', 'achieve_cat_project')
+    ],
+    [
+      Markup.button.callback('🌟 Other Milestone', 'achieve_cat_other')
+    ],
+    [
+      Markup.button.callback('🔙 Back to Main Menu', 'action_start_menu')
+    ]
+  ]);
+
+  if (ctx.callbackQuery) {
+    try {
+      return await ctx.editMessageText(text, {
+        parse_mode: 'Markdown',
+        reply_markup: keyboard.reply_markup
+      });
+    } catch (e) {}
+  }
+  await ctx.replyWithMarkdown(text, keyboard);
+}
+
+bot.action('action_mode_achievement', async (ctx) => {
+  if (!isVerified(ctx.chat.id)) {
+    await ctx.answerCbQuery('Verification required!');
+    return ctx.reply('🔒 Access restricted. Please enter the verification passcode first:');
+  }
+  await ctx.answerCbQuery('Achievement Post selected');
+  await triggerAchievementMode(ctx);
+});
+
+// Achievement Categories Callbacks
+bot.action(/achieve_cat_(cert|degree|job|project|other)/, async (ctx) => {
+  if (!isVerified(ctx.chat.id)) return;
+  const categoryKey = ctx.match[1];
+  const catNames = {
+    cert: '📜 Certification / Course Completion',
+    degree: '🎓 Degree / Graduation',
+    job: '💼 New Job / Offer / Promotion',
+    project: '🚀 Project Launch / Hackathon / Milestone',
+    other: '🌟 Personal Milestone / Achievement'
+  };
+
+  const categoryName = catNames[categoryKey] || 'Personal Achievement';
+  const session = getSession(ctx.chat.id);
+  session.achievementCategory = categoryName;
+  session.step = 'awaiting_achievement_details';
+
+  await ctx.answerCbQuery(categoryName);
+
+  let examplePrompt = '';
+  if (categoryKey === 'cert') {
+    examplePrompt = '• Name of certification/course & platform/provider (e.g. AWS, Coursera, Meta)\n• Key skills acquired & hands-on topics covered\n• Any notable challenge or exam score you want to mention';
+  } else if (categoryKey === 'degree') {
+    examplePrompt = '• Degree title & University/College\n• Major/specialization and key learnings\n• Thank you to professors, family, or friends';
+  } else if (categoryKey === 'job') {
+    examplePrompt = '• Role title & Company name\n• What you will be building / why you are excited\n• Gratitude to mentors, interviewers, or family';
+  } else if (categoryKey === 'project') {
+    examplePrompt = '• What did you build / launch?\n• Tech stack used and problem solved\n• Key learning or metric (e.g. GitHub stars, users, hackathon rank)';
+  } else {
+    examplePrompt = '• What did you accomplish?\n• Why was this milestone meaningful to you?\n• Key lessons or takeaways';
+  }
+
+  const text = 
+`*${categoryName}*
+
+📝 *Please type and send the details of your achievement:*
+
+${examplePrompt}
+
+👉 _Send your details as a text message now (or /start to cancel):_`;
+
+  const keyboard = Markup.inlineKeyboard([
+    [Markup.button.callback('🔙 Back to Categories', 'action_mode_achievement')]
+  ]);
+
+  try {
+    await ctx.editMessageText(text, {
+      parse_mode: 'Markdown',
+      reply_markup: keyboard.reply_markup
+    });
+  } catch (err) {
+    await ctx.replyWithMarkdown(text, keyboard);
+  }
 });
 
 // Callback Queries: Show 5 Trending Topics
@@ -296,6 +490,14 @@ bot.action('action_regenerate', async (ctx) => {
   if (!isVerified(ctx.chat.id)) return;
 
   const session = getSession(ctx.chat.id);
+  if (session.mode === 'achievement') {
+    if (!session.achievementDetails) {
+      return ctx.reply('⚠️ No achievement details found. Please use /start to begin.');
+    }
+    await ctx.answerCbQuery('Regenerating achievement post...');
+    return generateAndPreviewAchievement(ctx, true);
+  }
+
   if (!session.topic) {
     return ctx.reply('⚠️ No active topic. Please use /start to begin.');
   }
@@ -308,9 +510,91 @@ bot.action('action_new_topic', async (ctx) => {
   if (!isVerified(ctx.chat.id)) return;
 
   const session = getSession(ctx.chat.id);
+  session.mode = 'informative';
+  session.step = 'awaiting_topic';
   session.awaitingTopic = true;
   await ctx.answerCbQuery();
   await ctx.reply('✍️ Please type and send your custom topic:');
+});
+
+// Achievement Callback: Skip Photo / Text-only mode
+bot.action('achieve_skip_photo', async (ctx) => {
+  if (!isVerified(ctx.chat.id)) return;
+  const session = getSession(ctx.chat.id);
+  session.imageBuffer = null;
+  session.customPhotoAttached = false;
+  await ctx.answerCbQuery('Text-only mode selected');
+  await generateAndPreviewAchievement(ctx);
+});
+
+// Achievement Callback: Regenerate Post
+bot.action('action_regenerate_achieve', async (ctx) => {
+  if (!isVerified(ctx.chat.id)) return;
+  const session = getSession(ctx.chat.id);
+  if (!session.achievementDetails) {
+    return ctx.reply('⚠️ No achievement details found. Please use /start to begin.');
+  }
+  await ctx.answerCbQuery('Regenerating...');
+  await generateAndPreviewAchievement(ctx, true);
+});
+
+// Achievement Callback: Change or Upload New Photo
+bot.action('achieve_change_photo', async (ctx) => {
+  if (!isVerified(ctx.chat.id)) return;
+  const session = getSession(ctx.chat.id);
+  session.step = 'awaiting_achievement_photo';
+  await ctx.answerCbQuery();
+  await ctx.reply(
+    '📸 *Upload your new photo or certificate image now:*\n\nSend it directly as an image in this chat.',
+    Markup.inlineKeyboard([
+      [Markup.button.callback('🚫 Remove Photo (Publish Text Only)', 'achieve_remove_photo')],
+      [Markup.button.callback('🔙 Keep Current Photo', 'achieve_keep_photo')]
+    ])
+  );
+});
+
+// Achievement Callback: Remove Photo
+bot.action('achieve_remove_photo', async (ctx) => {
+  if (!isVerified(ctx.chat.id)) return;
+  const session = getSession(ctx.chat.id);
+  session.imageBuffer = null;
+  session.customPhotoAttached = false;
+  session.step = 'idle';
+  await ctx.answerCbQuery('Photo removed');
+
+  const keyboard = Markup.inlineKeyboard([
+    [Markup.button.callback('🚀 Publish to LinkedIn (Text Only)', 'action_publish')],
+    [
+      Markup.button.callback('🔄 Regenerate Post', 'action_regenerate_achieve'),
+      Markup.button.callback('📸 Add Photo', 'achieve_change_photo')
+    ],
+    [
+      Markup.button.callback('✏️ Edit Details', 'achieve_edit_details'),
+      Markup.button.callback('🏠 Main Menu', 'action_start_menu')
+    ]
+  ]);
+
+  await ctx.reply('📝 Photo removed! Your post will be published in text-only mode.\n\n👇 Click Publish when ready:', keyboard);
+});
+
+// Achievement Callback: Keep Photo
+bot.action('achieve_keep_photo', async (ctx) => {
+  if (!isVerified(ctx.chat.id)) return;
+  const session = getSession(ctx.chat.id);
+  session.step = 'idle';
+  await ctx.answerCbQuery('Photo kept');
+  await ctx.reply('✅ Current photo retained. Tap *Publish to LinkedIn* when ready!');
+});
+
+// Achievement Callback: Edit Details
+bot.action('achieve_edit_details', async (ctx) => {
+  if (!isVerified(ctx.chat.id)) return;
+  const session = getSession(ctx.chat.id);
+  session.step = 'awaiting_achievement_details';
+  await ctx.answerCbQuery();
+  await ctx.reply(
+    '✍️ *Edit Details:*\nPlease send your updated achievement details as a text message now:'
+  );
 });
 
 // Handle Text Messages
@@ -335,6 +619,43 @@ bot.on('text', async (ctx) => {
     return;
   }
 
+  // Handle Achievement Mode - receiving details
+  if (session.mode === 'achievement' && session.step === 'awaiting_achievement_details') {
+    session.achievementDetails = text;
+    session.step = 'awaiting_achievement_photo';
+
+    const promptText = 
+`✅ *Details saved!*
+
+📸 *Now send your Certificate / Photo:*
+Please upload your **certificate, badge, graduation photo, or project screenshot** as an image in this chat.
+
+_(Or tap the button below if you want to publish a text-only post without a photo)_`;
+
+    const keyboard = Markup.inlineKeyboard([
+      [Markup.button.callback('⏩ Skip Photo (Text-Only Post)', 'achieve_skip_photo')],
+      [Markup.button.callback('✏️ Edit Details', 'achieve_edit_details')],
+      [Markup.button.callback('🔙 Cancel & Main Menu', 'action_start_menu')]
+    ]);
+
+    return ctx.replyWithMarkdown(promptText, keyboard);
+  }
+
+  // Handle Achievement Mode - receiving extra text while waiting for photo
+  if (session.mode === 'achievement' && session.step === 'awaiting_achievement_photo') {
+    session.achievementDetails += `\n\n${text}`;
+    return ctx.reply(
+      '📝 Additional details noted!\n\n📸 Please send your **certificate / photo** image now, or tap below to proceed in text-only mode:',
+      Markup.inlineKeyboard([
+        [Markup.button.callback('⏩ Skip Photo (Text-Only Post)', 'achieve_skip_photo')],
+        [Markup.button.callback('🔙 Cancel & Main Menu', 'action_start_menu')]
+      ])
+    );
+  }
+
+  // Default: Informative Mode (Custom Topic)
+  session.mode = 'informative';
+  session.step = 'idle';
   session.topic = text;
   session.context = '';
   session.directImageUrl = '';
@@ -342,6 +663,235 @@ bot.on('text', async (ctx) => {
 
   await generateAndPreview(ctx, text, '', '');
 });
+
+// Handle Photo Messages (Certificates, Badges, Personal Photos)
+bot.on('photo', async (ctx) => {
+  const chatId = ctx.chat.id;
+  if (!isVerified(chatId)) {
+    return ctx.reply('🔒 Access restricted. Please enter the verification passcode first:');
+  }
+
+  const session = getSession(chatId);
+  const photos = ctx.message.photo;
+  if (!photos || photos.length === 0) return;
+
+  const highestResPhoto = photos[photos.length - 1];
+  const statusMsg = await ctx.reply('⏳ *Downloading your photo / certificate...*', { parse_mode: 'Markdown' });
+
+  try {
+    const fileLink = await ctx.telegram.getFileLink(highestResPhoto.file_id);
+    const downloadUrl = fileLink.href || fileLink.toString();
+    const res = await axios.get(downloadUrl, { responseType: 'arraybuffer' });
+    session.imageBuffer = Buffer.from(res.data);
+    session.customPhotoAttached = true;
+
+    // Check if caption was sent with the photo
+    if (ctx.message.caption) {
+      if (!session.achievementDetails) {
+        session.achievementDetails = ctx.message.caption;
+      } else {
+        session.achievementDetails += `\n\n${ctx.message.caption}`;
+      }
+    }
+
+    if (session.mode === 'achievement') {
+      if (session.achievementDetails) {
+        await ctx.telegram.editMessageText(
+          chatId,
+          statusMsg.message_id,
+          null,
+          '✅ *Photo / Certificate received!* Crafting your achievement post now...',
+          { parse_mode: 'Markdown' }
+        );
+        await generateAndPreviewAchievement(ctx);
+      } else {
+        session.step = 'awaiting_achievement_details';
+        await ctx.telegram.editMessageText(
+          chatId,
+          statusMsg.message_id,
+          null,
+          '✅ *Photo / Certificate received!*\n\n📝 Now please send the **details** of your achievement (e.g. certificate name, skills learned, who you want to thank):',
+          { parse_mode: 'Markdown' }
+        );
+      }
+    } else {
+      // Photo sent in Informative mode or idle
+      await ctx.telegram.editMessageText(
+        chatId,
+        statusMsg.message_id,
+        null,
+        '✅ *Photo attached!*',
+        { parse_mode: 'Markdown' }
+      );
+
+      if (session.draft) {
+        // Draft already generated, preview with this photo
+        await ctx.replyWithPhoto(
+          { source: session.imageBuffer },
+          { caption: '📸 *Your custom photo is attached and ready to publish!*' }
+        );
+        const keyboard = Markup.inlineKeyboard([
+          [Markup.button.callback('🚀 Publish to LinkedIn (With Your Photo)', 'action_publish')],
+          [
+            Markup.button.callback('🔄 Regenerate Post', 'action_regenerate'),
+            Markup.button.callback('✏️ Change Topic', 'action_new_topic')
+          ]
+        ]);
+        await ctx.reply('👇 Ready to post to LinkedIn:', keyboard);
+      } else {
+        session.step = 'awaiting_topic';
+        await ctx.reply('✍️ Now send the topic or details for your post:');
+      }
+    }
+  } catch (err) {
+    console.error('Failed to download photo:', err);
+    await ctx.reply('⚠️ Could not process photo. Please try uploading again.');
+  }
+});
+
+// Handle Document Messages (Uncompressed Images / PDFs)
+bot.on('document', async (ctx) => {
+  const chatId = ctx.chat.id;
+  if (!isVerified(chatId)) {
+    return ctx.reply('🔒 Access restricted. Please enter the verification passcode first:');
+  }
+
+  const doc = ctx.message.document;
+  if (!doc) return;
+
+  if (doc.mime_type && doc.mime_type.startsWith('image/')) {
+    const session = getSession(chatId);
+    const statusMsg = await ctx.reply('⏳ *Downloading image document...*', { parse_mode: 'Markdown' });
+
+    try {
+      const fileLink = await ctx.telegram.getFileLink(doc.file_id);
+      const res = await axios.get(fileLink.href || fileLink.toString(), { responseType: 'arraybuffer' });
+      session.imageBuffer = Buffer.from(res.data);
+      session.customPhotoAttached = true;
+
+      if (ctx.message.caption) {
+        if (!session.achievementDetails) {
+          session.achievementDetails = ctx.message.caption;
+        } else {
+          session.achievementDetails += `\n\n${ctx.message.caption}`;
+        }
+      }
+
+      if (session.mode === 'achievement') {
+        if (session.achievementDetails) {
+          await ctx.telegram.editMessageText(
+            chatId,
+            statusMsg.message_id,
+            null,
+            '✅ *Image received!* Crafting your achievement post now...',
+            { parse_mode: 'Markdown' }
+          );
+          await generateAndPreviewAchievement(ctx);
+        } else {
+          session.step = 'awaiting_achievement_details';
+          await ctx.telegram.editMessageText(
+            chatId,
+            statusMsg.message_id,
+            null,
+            '✅ *Image received!*\n\n📝 Now please send the **details** of your achievement:',
+            { parse_mode: 'Markdown' }
+          );
+        }
+      } else {
+        await ctx.telegram.editMessageText(
+          chatId,
+          statusMsg.message_id,
+          null,
+          '✅ *Image attached!*',
+          { parse_mode: 'Markdown' }
+        );
+      }
+    } catch (err) {
+      console.error('Document download failed:', err);
+      await ctx.reply('⚠️ Failed to process image document.');
+    }
+  } else if (doc.mime_type === 'application/pdf') {
+    await ctx.reply(
+      '📄 *PDF Document detected:*\nLinkedIn feed posts require an image format (JPG or PNG) to display directly in feeds.\n\n👉 Please take a quick screenshot/photo of your certificate and send it as a Photo, or proceed in Text-Only mode.',
+      Markup.inlineKeyboard([
+        [Markup.button.callback('⏩ Continue Text-Only', 'achieve_skip_photo')]
+      ])
+    );
+  }
+});
+
+/**
+ * Generate personal achievement post and display preview with uploaded certificate/photo
+ */
+async function generateAndPreviewAchievement(ctx, isRegen = false) {
+  const session = getSession(ctx.chat.id);
+  session.step = 'idle';
+
+  const statusMsg = await ctx.reply(
+    isRegen ? '🔄 *Regenerating achievement post with fresh perspective...*' : '🤖 *Crafting your personal achievement post with Gemini AI...*',
+    { parse_mode: 'Markdown' }
+  );
+
+  try {
+    const post = await generateAchievementPostText(
+      session.achievementCategory || 'Personal Achievement',
+      session.achievementDetails
+    );
+
+    session.draft = post;
+
+    const previewMessage = 
+`🏆 *ACHIEVEMENT POST PREVIEW:*
+
+━━━━━━━━━━━━━━━━━━━━
+${post}
+━━━━━━━━━━━━━━━━━━━━`;
+
+    await ctx.telegram.editMessageText(
+      ctx.chat.id,
+      statusMsg.message_id,
+      null,
+      previewMessage,
+      { parse_mode: 'Markdown' }
+    );
+
+    // Show attached photo/certificate preview if present
+    if (session.imageBuffer) {
+      try {
+        await ctx.replyWithPhoto(
+          { source: session.imageBuffer },
+          { caption: '📸 *Your Attached Certificate / Photo*' }
+        );
+      } catch (imgErr) {
+        console.warn('Could not display photo preview:', imgErr.message);
+      }
+    }
+
+    const photoButtonText = session.imageBuffer ? '🔄 Change Photo' : '📸 Add Photo / Certificate';
+    const keyboard = Markup.inlineKeyboard([
+      [Markup.button.callback('🚀 Publish to LinkedIn', 'action_publish')],
+      [
+        Markup.button.callback('🔄 Regenerate Post', 'action_regenerate_achieve'),
+        Markup.button.callback(photoButtonText, 'achieve_change_photo')
+      ],
+      [
+        Markup.button.callback('✏️ Edit Details', 'achieve_edit_details'),
+        Markup.button.callback('🏠 Main Menu', 'action_start_menu')
+      ]
+    ]);
+
+    const photoStatus = session.imageBuffer ? '✅ Image/Certificate Attached' : '📝 Text-Only Post';
+    await ctx.reply(
+      `🎉 *Your post is ready!* (${photoStatus})\nClick below to publish directly to LinkedIn:`,
+      keyboard
+    );
+
+  } catch (err) {
+    console.error('Achievement generation error:', err);
+    await ctx.reply('❌ Failed to generate achievement post: ' + err.message);
+  }
+}
+
 
 /**
  * Fetch and display 5 trending topics for user to select 1
@@ -516,15 +1066,23 @@ async function showPublishKeyboard(ctx) {
  */
 async function sendHelpMessage(ctx) {
   const helpText = 
-`📖 *LinkedIn Automation Bot Guide*
+`📖 *LinkedIn AI Bot Guide*
 
-1️⃣ *How to post:*
-• Tap *⚡ Skip Topic* to see *5 Trending AI/Tech Topics*.
-• Pick 1 topic to generate a humanic thought-leadership post.
-• The bot gives you *3 to 4 related image choices* — pick the best one!
-• Click *🚀 Publish to LinkedIn* to post directly to your feed.
+Choose from two powerful post modes:
 
-2️⃣ *Signature:*
+1️⃣ *💡 Informative / Industry Insight Post*
+• Tap *⚡ 5 Trending Topics* or type any custom topic.
+• Researches and generates humanic thought-leadership analysis.
+• Pick from *4 curated web photo options*.
+• Publishes directly to your LinkedIn feed.
+
+2️⃣ *🏆 Personal Achievement Post*
+• Celebrate Certifications, Course completions, Degree/Graduation, New Job Offers, or Project Launches!
+• Share key learnings, skills, and who you want to thank.
+• Upload your **Certificate or Photo** directly into the chat.
+• AI crafts an authentic, inspiring milestone story with your image.
+
+3️⃣ *Signature & Formatting:*
 • Automatically formats \`peace\\n~SW>IN\` right before the hashtags.`;
 
   await ctx.replyWithMarkdown(helpText, { disable_web_page_preview: true });

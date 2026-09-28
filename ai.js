@@ -95,6 +95,86 @@ FORMAT OUTPUT AS STRICT JSON:
 }
 
 /**
+ * Generate authentic, celebratory personal achievement post for LinkedIn
+ * (Certifications, Degrees, Job Offers, Projects, etc.)
+ *
+ * @param {string} category - Category title (e.g. 'Certification / Course')
+ * @param {string} details - User's personal details and milestones
+ * @returns {Promise<string>}
+ */
+async function generateAchievementPostText(category, details) {
+  const geminiKey = process.env.GEMINI_API_KEY;
+
+  const prompt = `You are an authentic, inspiring tech professional and builder writing a personal achievement post for LinkedIn.
+Your audience includes industry peers, engineering leaders, mentors, and recruiters.
+
+ACHIEVEMENT TYPE: "${category || 'Personal Milestone'}"
+USER'S ACHIEVEMENT DETAILS & STORY:
+"${details}"
+
+TASK:
+1. Write a compelling, deeply authentic, and humble yet proud LinkedIn post celebrating this achievement.
+2. ABSOLUTELY ZERO CORPORATE CLICHÉS: Never use "I am humbled and honored to announce", "game changer", "delve into", "beacon", "testament to hard work", or superficial filler. Make it sound like a real person who put in genuine effort and learned valuable lessons.
+3. STRUCTURE:
+   - HOOK (1 sentence): A punchy, sincere opening statement announcing the milestone without bragging.
+   - THE JOURNEY & REALITY: The effort, challenges faced, debugging sessions, consistency, or why this journey mattered.
+   - CORE LESSONS: 2-3 clean, bullet points highlighting key practical or technical learnings.
+   - GRATITUDE & SHOUTOUT: Grateful mention of mentors, teammates, community, or instructors (if mentioned or relevant).
+   - NEXT STEP: A forward-looking closing line on what's next or what they are excited to build.
+   - SIGNATURE MANDATE: Place this exact signature directly BEFORE the hashtags:
+peace
+~SW>IN
+
+   - HASHTAGS: 4-5 relevant hashtags placed AFTER the signature.
+- LENGTH: 120-220 words.
+
+FORMAT OUTPUT AS STRICT JSON:
+{
+  "post": "the complete linkedin post text with peace\\n~SW>IN right before the # hashtags"
+}`;
+
+  let postText = '';
+
+  if (geminiKey) {
+    for (const model of MODELS) {
+      try {
+        const res = await axios.post(
+          `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${geminiKey}`,
+          {
+            contents: [{ role: 'user', parts: [{ text: prompt }] }],
+            generationConfig: {
+              responseMimeType: 'application/json',
+              temperature: 0.75,
+              topP: 0.95
+            }
+          },
+          { timeout: 20000 }
+        );
+
+        const rawJson = res.data?.candidates?.[0]?.content?.parts?.[0]?.text;
+        if (rawJson) {
+          const parsed = JSON.parse(rawJson);
+          if (parsed.post) {
+            postText = parsed.post;
+            break;
+          }
+        }
+      } catch (err) {
+        console.warn(`Gemini model ${model} issue (${err.response?.status || err.message}), trying next fallback...`);
+      }
+    }
+  }
+
+  // Fallback template if needed
+  if (!postText) {
+    postText = `Excited to reach a new milestone: ${details}\n\nThis journey wasn't just about crossing the finish line, but about building real consistency and solving difficult problems along the way.\n\nA few key takeaways:\n\n• True understanding comes from building and breaking things firsthand.\n• Consistency over intensity: showing up every day makes complex concepts click.\n• The learning never stops: every milestone is just a foundation for what's next.\n\nGrateful to everyone who supported, mentored, and encouraged me along the way.\n\nLooking forward to applying these skills and taking on bigger challenges!\n\npeace\n~SW>IN\n\n#Milestone #ContinuousLearning #Growth #CareerJourney`;
+  }
+
+  postText = formatSignatureBeforeHashtags(postText);
+  return postText.trim();
+}
+
+/**
  * Ensures 'peace\n~SW>IN' is placed directly before the # hashtags
  */
 function formatSignatureBeforeHashtags(text) {
@@ -115,5 +195,7 @@ function formatSignatureBeforeHashtags(text) {
 }
 
 module.exports = {
-  generateLinkedInPostText
+  generateLinkedInPostText,
+  generateAchievementPostText
 };
+
