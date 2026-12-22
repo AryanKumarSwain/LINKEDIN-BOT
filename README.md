@@ -19,7 +19,8 @@ A smart Telegram bot (`@Linkdin_automationbot`) that lets you create and publish
   - Publishes directly to your personal LinkedIn feed via official OAuth 2.0 API.
   - Returns direct live post URL.
 - 🔑 **Built-in 1-Click OAuth Helper**:
-  - No copying cryptic access tokens manually. Run `npm run auth`, click "Allow" in your browser, and your credentials are auto-saved to `.env`.
+  - Local setup: run `npm run auth`, click **Allow** in your browser, and tokens auto-save to `.env`.
+  - On Render: use `/reconnect` right inside Telegram whenever LinkedIn's 60-day token expires (no laptop or manual copy-paste needed!).
 
 ---
 
@@ -63,12 +64,37 @@ Now open Telegram, go to **[@Linkdin_automationbot](https://t.me/Linkdin_automat
 
 ---
 
+## 🔄 Reconnecting LinkedIn on Render (60-Day Token Expiry)
+
+LinkedIn standard OAuth access tokens expire every **60 days**. Instead of re-running `npm run auth` locally and manually pasting tokens, you can reconnect straight from Telegram:
+
+### One-Time Setup
+1. In the [LinkedIn Developer Portal](https://www.linkedin.com/developers/apps) → your app → **Auth** tab → **Authorized redirect URLs**, add:
+   ```text
+   https://<your-render-service>.onrender.com/callback
+   ```
+   *(The bot automatically detects `RENDER_EXTERNAL_URL` on Render, so you don't need to change `LINKEDIN_REDIRECT_URI`.)*
+2. *(Recommended — persist across restarts)* In **Render Dashboard → Account Settings → API Keys**, create a scoped API key with:
+   - **Services** → **ON**
+   - *Web and private services, static sites, background workers, and cron jobs* → **Read**
+   - *Environment variables and secret files* → **Read & write**
+   - Keep *Environment groups* **OFF**.
+3. Add that key to your Render service's **Environment** tab as `RENDER_API_KEY` (`RENDER_SERVICE_ID` is injected automatically by Render).
+
+### Whenever the Token Expires
+- Tap the **🔗 Reconnect LinkedIn** button under the expiry error (or send `/reconnect` anytime) in Telegram.
+- Approve access in LinkedIn — the bot updates `LINKEDIN_ACCESS_TOKEN` and `LINKEDIN_PERSON_URN` immediately in memory and persists them to Render Environment (or local `.env` when running locally).
+
+---
+
 ## 📱 Bot Commands
 
 | Command | Action |
 |---|---|
 | `/start` | Welcome menu and prompt to enter topic or pick trending AI/Tech |
 | `/skip` or `/trend` | Instant search for trending AI/Tech and post draft |
+| `/achievement` | Start a personal achievement / certificate post |
+| `/reconnect` | Generate a 1-click LinkedIn OAuth reconnect link (aliases: `/auth`, `/login`) |
 | `/help` or `/setup` | Detailed setup instructions and troubleshooting |
 
 ---
@@ -76,11 +102,15 @@ Now open Telegram, go to **[@Linkdin_automationbot](https://t.me/Linkdin_automat
 ## 🛠 Project Structure
 
 ```
-├── bot.js          # Telegram bot controller & user session handling
-├── trends.js       # Google Trends & Tech RSS extractor
-├── ai.js           # Humanic post generation engine (Gemini API + smart fallback)
-├── linkedin.js     # LinkedIn REST API publishing & user info
-├── auth.js         # Local OAuth 2.0 login server to auto-configure .env
-├── package.json    # Dependencies and scripts
-└── .env            # Private configuration & tokens
+├── bot.js               # Telegram bot controller, HTTP health check & OAuth callback server
+├── oauth_reconnect.js   # In-bot LinkedIn OAuth reconnect & Render API env persistence
+├── index.js             # Render entry point
+├── trends.js            # Google Trends & Tech RSS extractor
+├── ai.js                # Humanic post generation engine (Gemini API + smart fallback)
+├── browse_image.js      # Curated image option fetcher & downloader
+├── linkedin.js          # LinkedIn REST API publishing & user info
+├── auth.js              # Local OAuth 2.0 login server to auto-configure .env
+├── .env.example         # Placeholder environment variable template
+├── package.json         # Dependencies and scripts
+└── .env                 # Private configuration & tokens (gitignored)
 ```
