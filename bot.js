@@ -7,6 +7,13 @@ const { getTopTrendingTechTopics } = require('./trends');
 const { generateLinkedInPostText, generateAchievementPostText } = require('./ai');
 const { getMultipleImageOptions, downloadImageBuffer } = require('./browse_image');
 const { publishLinkedInPost } = require('./linkedin');
+const {
+  createAuthUrl,
+  getRedirectUri,
+  handleOAuthCallback,
+  isTokenError,
+  escapeHtml
+} = require('./oauth_reconnect');
 
 const rawToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
 const BOT_TOKEN = rawToken.replace(/^["']|["']$/g, '').trim();
@@ -98,6 +105,7 @@ Select the type of post you want to create:
     [Markup.button.callback('💡 1. Informative Post', 'action_mode_informative')],
     [Markup.button.callback('🏆 2. Personal Achievement Post', 'action_mode_achievement')],
     [Markup.button.callback('⚡ Quick 5 Trending Topics', 'action_trending_list')],
+    [Markup.button.callback('🔗 Reconnect LinkedIn', 'action_reconnect')],
     [Markup.button.callback('⚙️ Setup LinkedIn / Help', 'action_help')]
   ]);
 
@@ -162,6 +170,62 @@ bot.command(['help', 'setup'], async (ctx) => {
     return ctx.reply('🔒 Access restricted. Please enter the verification passcode first:');
   }
   await sendHelpMessage(ctx);
+});
+
+// In-bot LinkedIn OAuth Reconnect Command
+async function sendReconnectPrompt(ctx, customNote = '') {
+  try {
+    const { authUrl, redirectUri, expiresInMinutes } = createAuthUrl(ctx.chat.id, PORT);
+    const hasRenderPersist = Boolean(
+      (process.env.RENDER_API_KEY || '').trim() && (process.env.RENDER_SERVICE_ID || '').trim()
+    );
+
+    const lines = [
+      customNote || '🔗 <b>Reconnect LinkedIn Account</b>',
+      '',
+      'Tap the button below and click <b>Allow</b> on LinkedIn:',
+      '',
+      `⏳ Link expires in <b>${expiresInMinutes} minutes</b> (one-time use).`,
+      `↩️ Redirect URL: <code>${escapeHtml(redirectUri)}</code>`
+    ];
+
+    if (process.env.RENDER_EXTERNAL_URL && !hasRenderPersist) {
+      lines.push(
+        '',
+        '💡 <i>Tip:</i> Add <code>RENDER_API_KEY</code> in Render Environment so new tokens survive restarts automatically.'
+      );
+    }
+
+    await ctx.reply(lines.join('\n'), {
+      parse_mode: 'HTML',
+      disable_web_page_preview: true,
+      reply_markup: Markup.inlineKeyboard([
+        [Markup.button.url('🔗 Reconnect LinkedIn', authUrl)]
+      ]).reply_markup
+    });
+  } catch (err) {
+    await ctx.reply(
+      `❌ <b>Cannot start LinkedIn reconnect:</b>\n<code>${escapeHtml(err.message)}</code>`,
+      { parse_mode: 'HTML' }
+    );
+  }
+}
+
+bot.command(['reconnect', 'auth', 'login'], async (ctx) => {
+  if (!isVerified(ctx.chat.id)) {
+    getSession(ctx.chat.id).awaitingPasscode = true;
+    return ctx.reply('🔒 Access restricted. Please enter the verification passcode first:');
+  }
+  await sendReconnectPrompt(ctx);
+});
+
+bot.action('action_reconnect', async (ctx) => {
+  if (!isVerified(ctx.chat.id)) {
+    await ctx.answerCbQuery('Verification required!');
+    return ctx.reply('🔒 Access restricted. Please enter the verification passcode first:');
+  }
+  await ctx.answerCbQuery('Generating reconnect link...');
+  await sendReconnectPrompt(ctx);
 });
 
 // Navigation / Menu Actions
@@ -478,12 +542,32 @@ bot.action('action_publish', async (ctx) => {
     );
   } catch (err) {
     console.error('Publish error:', err);
+    const tokenProblem = isTokenError(err.message);
+    const extra = { parse_mode: 'HTML' };
+    let msg = `❌ <b>Publishing Failed:</b>\n<i>${escapeHtml(err.message)}</i>\n\n`;
+
+    if (tokenProblem) {
+      msg += '🔑 LinkedIn token expire/invalid ho gaya hai. Neeche button tap karke seedha reconnect karo:';
+      try {
+        const { authUrl } = createAuthUrl(ctx.chat.id, PORT);
+        extra.reply_markup = Markup.inlineKeyboard([
+          [Markup.button.url('🔗 Reconnect LinkedIn', authUrl)]
+        ]).reply_markup;
+      } catch (oauthErr) {
+        extra.reply_markup = Markup.inlineKeyboard([
+          [Markup.button.callback('🔗 Reconnect LinkedIn', 'action_reconnect')]
+        ]).reply_markup;
+      }
+    } else {
+      msg += '👉 Click /setup for troubleshooting.';
+    }
+
     await ctx.telegram.editMessageText(
       ctx.chat.id,
       statusMsg.message_id,
       null,
-      `❌ *Publishing Failed:*\n_${err.message}_\n\n👉 Click /setup for troubleshooting.`,
-      { parse_mode: 'Markdown' }
+      msg,
+      extra
     );
   }
 });
@@ -1085,7 +1169,12 @@ Choose from two powerful post modes:
 • AI crafts an authentic, inspiring milestone story with your image.
 
 3️⃣ *Signature & Formatting:*
-• Automatically formats \`peace\\n~SW>IN\` right before the hashtags.`;
+• Automatically formats \`peace\\n~SW>IN\` right before the hashtags.
+
+4️⃣ *Reconnect LinkedIn (No Laptop Needed):*
+• Run /reconnect whenever your 60-day token expires.
+• One-time setup: add \`${getRedirectUri(PORT)}\` under *Authorized redirect URLs* in your LinkedIn Developer App.
+• Optional (permanent across restarts): add \`RENDER_API_KEY\` in Render Environment.`;
 
   await ctx.replyWithMarkdown(helpText, { disable_web_page_preview: true });
 }
@@ -1098,7 +1187,19 @@ bot.catch((err, ctx) => {
 // Launch Lightweight HTTP health check server for Render immediately
 const http = require('http');
 const PORT = process.env.PORT || 3000;
-const server = http.createServer((req, res) => {
+const server = http.createServer(async (req, res) => {
+  try {
+    const handled = await handleOAuthCallback(req, res, { bot });
+    if (handled) return;
+  } catch (err) {
+    console.error('HTTP server error:', err);
+    if (!res.headersSent) {
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end('Internal server error\n');
+    }
+    return;
+  }
+
   res.writeHead(200, { 'Content-Type': 'text/plain' });
   res.end('LinkedIn Telegram Bot is running 24/7 on Render!\n');
 });
