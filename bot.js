@@ -8,11 +8,13 @@ const { generateLinkedInPostText, generateAchievementPostText } = require('./ai'
 const { getMultipleImageOptions, downloadImageBuffer } = require('./browse_image');
 const { publishLinkedInPost } = require('./linkedin');
 
-const BOT_TOKEN = process.env.TELEGRAM_BOT_TOKEN;
-const BOT_PASSCODE = process.env.BOT_PASSCODE || '123456';
+const rawToken = (process.env.TELEGRAM_BOT_TOKEN || '').trim();
+const BOT_TOKEN = rawToken.replace(/^["']|["']$/g, '').trim();
+const BOT_PASSCODE = (process.env.BOT_PASSCODE || '123456').trim().replace(/^["']|["']$/g, '');
 
-if (!BOT_TOKEN) {
-  console.error('❌ TELEGRAM_BOT_TOKEN is missing in .env');
+if (!BOT_TOKEN || BOT_TOKEN === 'your_telegram_bot_token_here' || BOT_TOKEN.includes('your_telegram')) {
+  console.error('❌ TELEGRAM_BOT_TOKEN is missing or set to placeholder in environment variables!');
+  console.error('👉 Please configure TELEGRAM_BOT_TOKEN in Render Dashboard -> Environment.');
   process.exit(1);
 }
 
@@ -1121,6 +1123,8 @@ server.listen(PORT, '0.0.0.0', () => {
 // Launch Bot
 (async () => {
   try {
+    const masked = BOT_TOKEN.length > 8 ? `${BOT_TOKEN.slice(0, 4)}...${BOT_TOKEN.slice(-4)}` : '****';
+    console.log(`🔑 Initializing bot with token: ${masked} (length: ${BOT_TOKEN.length})`);
     const me = await bot.telegram.getMe();
     console.log(`🤖 Logged in as @${me.username} (${me.first_name})`);
     console.log(`🔐 Access Passcode protection enabled: [${BOT_PASSCODE}]`);
@@ -1128,6 +1132,11 @@ server.listen(PORT, '0.0.0.0', () => {
     console.log('✅ Bot is running with 5-topic selector & 4-image picker!');
   } catch (err) {
     console.error('❌ Failed to start bot:', err);
+    if (err.response && err.response.error_code === 401) {
+      console.error('👉 Cause: Telegram returned 401 Unauthorized.');
+      console.error('👉 Please check your Render Dashboard -> Environment variables:');
+      console.error('   Make sure TELEGRAM_BOT_TOKEN is set to your actual token from @BotFather without extra quotes or spaces.');
+    }
   }
 })();
 
